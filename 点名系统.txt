@@ -1,0 +1,1239 @@
+================================================================================
+                    课堂点名系统 - 完整代码（每行注释版）
+================================================================================
+项目名：rocall2
+技术：JSP + Servlet + JDBC + MySQL + POI
+================================================================================
+
+
+================================================================================
+一、Student.java - 学生数据模型
+================================================================================
+
+package rocall2;  // 包名：这个文件属于 rocall2 包
+
+/**
+ * Student 学生类
+ * 作用：就是一个装学生数据的"盒子"
+ * 好比学生档案袋，里面装着学生的各种信息
+ */
+public class Student {
+    
+    // ===== 属性（特征） =====
+    // 就像档案袋里的各项信息
+    
+    /** id：学生的唯一编号（数据库自动生成） */
+    public int id;
+    
+    /** name：学生姓名 */
+    public String name;
+    
+    /** studentId：学号（每个学生唯一） */
+    public String studentId;
+    
+    /** className：班级名称 */
+    public String className;
+    
+    /** calledCount：被点名次数（初始0） */
+    public int calledCount;
+    
+    /** correctCount：答对次数（初始0） */
+    public int correctCount;
+    
+    // ===== 方法（行为） =====
+    
+    /**
+     * getRatio 计算正确率
+     * 公式：答对次数 ÷ 被点名次数 × 100%
+     * 
+     * 比如：被点名10次，答对6次，正确率就是 6/10*100 = 60%
+     * 
+     * @return 正确率（百分比）
+     */
+    public double getRatio() {
+        // 如果一次都没被点名，正确率就是0
+        if (calledCount == 0) {
+            return 0;
+        }
+        // 计算正确率，乘以100变成百分数
+        // (double) 是强制转换成小数，不然整数除法会丢掉小数
+        return (double) correctCount / calledCount * 100;
+    }
+}
+
+
+================================================================================
+二、StudentDAO.java - 数据库操作类
+================================================================================
+
+package rocall2;  // 包名
+
+// ===== 导入需要用到的类 =====
+import java.sql.Connection;          // 数据库连接
+import java.sql.DriverManager;       // 驱动管理器
+import java.sql.PreparedStatement;   // 预编译SQL语句
+import java.sql.ResultSet;           // 查询结果集
+import java.sql.Statement;           // 执行SQL语句
+import java.util.ArrayList;          // 动态数组
+import java.util.List;               // 列表接口
+
+/**
+ * StudentDAO 数据库操作类
+ * DAO = Data Access Object（数据访问对象）
+ * 
+ * 作用：专门负责和数据库打交道
+ * 就像"档案管理员"，所有对数据库的操作都在这里
+ * 
+ * 包括：增（添加）、删（删除）、改（更新）、查（查询）
+ */
+public class StudentDAO {
+    
+    // ===== 数据库连接信息（固定不变） =====
+    // 就像家里的WiFi密码，知道了就能连上
+    
+    /** url：数据库的地址 
+     *  jdbc:mysql:// 是固定开头
+     *  localhost:3306 是本机MySQL的地址和端口
+     *  pointdb 是数据库名
+     *  useSSL=false 是不使用SSL加密（简单）
+     *  allowPublicKeyRetrieval=true 允许获取公钥（MySQL8.0需要）
+     *  serverTimezone=UTC 设置时区
+     */
+    String url = "jdbc:mysql://localhost:3306/pointdb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC";
+    
+    /** user：数据库用户名（默认root） */
+    String user = "root";
+    
+    /** password：数据库密码（你设置的123456） */
+    String password = "123456";
+    
+    // ===== 工具方法 =====
+    
+    /**
+     * getConn 获取数据库连接
+     * 就像打电话之前要先拨号，连接数据库就是要先"拨号"
+     * 
+     * @return Connection对象（代表和数据库的连接）
+     * @throws Exception 如果连接失败就抛异常
+     */
+    Connection getConn() throws Exception {
+        // 1. 加载MySQL驱动（注册"翻译官"）
+        // Class.forName 是告诉Java："我要用MySQL"
+        Class.forName("com.mysql.cj.jdbc.Driver");
+        
+        // 2. 建立连接（拨号）
+        // DriverManager.getConnection 用账号密码连接数据库
+        return DriverManager.getConnection(url, user, password);
+    }
+    
+    // ========== 1. 创建表 ==========
+    
+    /**
+     * createTable 创建学生表
+     * 第一次运行程序时自动执行
+     * 如果表已经存在，就不创建（IF NOT EXISTS）
+     * 
+     * 表的结构：
+     *   id: 主键，自动编号
+     *   name: 姓名
+     *   student_id: 学号
+     *   class_name: 班级
+     *   called_count: 点名次数（默认0）
+     *   correct_count: 答对次数（默认0）
+     */
+    public void createTable() {
+        // SQL语句：创建表的命令
+        // IF NOT EXISTS：如果表不存在才创建
+        // AUTO_INCREMENT：自动递增
+        // DEFAULT 0：默认值是0
+        String sql = "CREATE TABLE IF NOT EXISTS students (" +
+                     "id INT PRIMARY KEY AUTO_INCREMENT," +      // 主键，自动编号
+                     "name VARCHAR(50)," +                       // 姓名，最多50个字
+                     "student_id VARCHAR(20)," +                // 学号，最多20个字
+                     "class_name VARCHAR(50)," +                // 班级，最多50个字
+                     "called_count INT DEFAULT 0," +            // 点名次数，默认0
+                     "correct_count INT DEFAULT 0" +            // 答对次数，默认0
+                     ")";
+        
+        // try-with-resources：自动关闭资源（不需要手动close）
+        // 就像用完会自动收拾
+        try (Connection conn = getConn();      // 1. 先连接数据库
+             Statement stmt = conn.createStatement()) {  // 2. 创建"执行器"
+            
+            // 3. 执行SQL语句
+            stmt.execute(sql);
+            
+        } catch (Exception e) {
+            // 如果出错，打印错误信息（方便调试）
+            e.printStackTrace();
+        }
+    }
+    
+    // ========== 2. 批量导入学生 ==========
+    
+    /**
+     * addStudents 批量添加学生
+     * 把从Excel读到的学生列表存到数据库
+     * 
+     * @param list 学生列表（从Excel读到的）
+     * 
+     * 流程：
+     *   1. 连接数据库
+     *   2. 准备SQL语句（INSERT）
+     *   3. 循环把每个学生加入批处理
+     *   4. 一次性执行批处理
+     */
+    public void addStudents(List<Student> list) {
+        // SQL语句：插入数据
+        // ? 是占位符，表示"这里待会儿填值"
+        String sql = "INSERT INTO students (name, student_id, class_name) VALUES (?,?,?)";
+        
+        try (Connection conn = getConn();
+             PreparedStatement ps = conn.prepareStatement(sql)) {  // 预编译SQL
+            
+            // 遍历每个学生
+            for (Student s : list) {
+                // 把?替换成真实的值
+                ps.setString(1, s.name);        // 第1个? = 姓名
+                ps.setString(2, s.studentId);   // 第2个? = 学号
+                ps.setString(3, s.className);   // 第3个? = 班级
+                
+                // 加入到批处理（攒着一起执行）
+                ps.addBatch();
+            }
+            
+            // 一次性执行所有插入（批量插入，速度快）
+            ps.executeBatch();
+            
+        } catch (Exception e) {
+            // 打印错误信息
+            e.printStackTrace();
+        }
+    }
+    
+    // ========== 3. 获取所有学生 ==========
+    
+    /**
+     * getAllStudents 获取所有学生
+     * 从数据库查出所有学生，按点名次数从少到多排序
+     * 
+     * @return 学生列表
+     * 
+     * 流程：
+     *   1. 连接数据库
+     *   2. 执行SELECT查询
+     *   3. 把查询结果转换成Student对象
+     *   4. 返回列表
+     */
+    public List<Student> getAllStudents() {
+        // 创建一个空列表，用来装查到的学生
+        List<Student> list = new ArrayList<Student>();
+        
+        // SQL语句：查询所有，按点名次数排序（少的在前）
+        // ORDER BY called_count ASC = 按点名次数升序（从小到大）
+        String sql = "SELECT * FROM students ORDER BY called_count ASC";
+        
+        try (Connection conn = getConn();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {  // 执行查询，得到结果集
+            
+            // 遍历结果集（每行是一个学生）
+            while (rs.next()) {  // 只要还有下一行就继续
+                // 创建一个新学生对象
+                Student s = new Student();
+                
+                // 从结果集取出数据，装到学生对象里
+                s.id = rs.getInt("id");                  // 取id列
+                s.name = rs.getString("name");           // 取name列
+                s.studentId = rs.getString("student_id"); // 取student_id列
+                s.className = rs.getString("class_name"); // 取class_name列
+                s.calledCount = rs.getInt("called_count"); // 取called_count列
+                s.correctCount = rs.getInt("correct_count"); // 取correct_count列
+                
+                // 把这个学生加入列表
+                list.add(s);
+            }
+            
+        } catch (Exception e) {
+            // 打印错误信息
+            e.printStackTrace();
+        }
+        
+        // 返回查到的所有学生
+        return list;
+    }
+    
+    // ========== 4. 更新学生状态 ==========
+    
+    /**
+     * updateStudent 更新学生状态
+     * 每次点名后调用，记录点名结果
+     * 
+     * @param id 学生ID
+     * @param correct 是否答对（true=答对，false=答错）
+     * 
+     * 更新内容：
+     *   1. 点名次数 +1（无论对错）
+     *   2. 如果答对了，答对次数 +1
+     */
+    public void updateStudent(int id, boolean correct) {
+        // SQL语句：更新数据
+        // called_count = called_count + 1：点名次数加1
+        // correct_count = correct_count + ?：答对次数加?（1或0）
+        String sql = "UPDATE students SET called_count = called_count + 1, " +
+                     "correct_count = correct_count + ? WHERE id = ?";
+        
+        try (Connection conn = getConn();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            
+            // 如果答对了，加1；否则加0
+            ps.setInt(1, correct ? 1 : 0);
+            ps.setInt(2, id);  // 更新哪个学生
+            
+            // 执行更新
+            ps.executeUpdate();
+            
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+    
+    // ========== 5. 清空所有学生 ==========
+    
+    /**
+     * clearAll 清空所有学生
+     * TRUNCATE = 清空表（比DELETE快，而且会重置自增ID）
+     * 
+     * 作用：删除所有学生数据，但保留表结构
+     * 就像把档案柜清空，但柜子还在
+     */
+    public void clearAll() {
+        String sql = "TRUNCATE TABLE students";
+        
+        try (Connection conn = getConn();
+             Statement stmt = conn.createStatement()) {
+            
+            stmt.execute(sql);
+            
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+    
+    // ========== 6. 获取学生总数 ==========
+    
+    /**
+     * getCount 获取学生总数
+     * SELECT COUNT(*) 是SQL里的计数函数
+     * 
+     * @return 学生人数
+     */
+    public int getCount() {
+        String sql = "SELECT COUNT(*) FROM students";
+        
+        try (Connection conn = getConn();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {
+            
+            // 如果有结果（肯定有），取出第一行第一列
+            if (rs.next()) {
+                return rs.getInt(1);  // 返回人数
+            }
+            
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        
+        return 0;  // 出错返回0
+    }
+}
+
+
+================================================================================
+三、PointServlet.java - 控制器
+================================================================================
+
+package rocall2;  // 包名
+
+// ===== 导入所有需要的类 =====
+import java.io.IOException;                    // 输入输出异常
+import java.util.ArrayList;                   // 动态数组
+import java.util.List;                        // 列表接口
+import java.util.Random;                      // 随机数
+
+import javax.servlet.ServletException;        // Servlet异常
+import javax.servlet.annotation.MultipartConfig; // 文件上传注解
+import javax.servlet.annotation.WebServlet;   // Servlet路径注解
+import javax.servlet.http.HttpServlet;        // HttpServlet父类
+import javax.servlet.http.HttpServletRequest; // 请求对象
+import javax.servlet.http.HttpServletResponse;// 响应对象
+import javax.servlet.http.Part;               // 上传的文件部分
+
+import org.apache.poi.ss.usermodel.Row;       // Excel行
+import org.apache.poi.ss.usermodel.Sheet;     // Excel工作表
+import org.apache.poi.xssf.usermodel.XSSFWorkbook; // Excel工作簿（xlsx格式）
+
+/**
+ * PointServlet 点名控制器
+ * 
+ * 作用：接收页面发来的请求，处理业务逻辑，返回结果
+ * 就像"前台接待员"：
+ *   - 客人（页面）说"我要点名"
+ *   - 接待员（Servlet）去找管理员（DAO）拿数据
+ *   - 接待员把数据整理好给客人
+ * 
+ * @WebServlet 注解：告诉Tomcat，这个类是一个Servlet
+ * "/PointServlet" 是访问地址
+ * 
+ * @MultipartConfig 注解：支持文件上传
+ */
+@WebServlet("/PointServlet")
+@MultipartConfig
+public class PointServlet extends HttpServlet {
+    
+    // ===== 版本号（固定写法，不用管） =====
+    private static final long serialVersionUID = 1L;
+    
+    // ===== 创建DAO对象 =====
+    // 这个对象就是"档案管理员"，专门操作数据库
+    StudentDAO dao = new StudentDAO();
+    
+    // ========== 初始化方法 ==========
+    
+    /**
+     * init 初始化方法
+     * 在Tomcat启动时自动执行
+     * 作用：创建数据库表（如果不存在）
+     * 
+     * 就像饭店开门前，先把桌子摆好
+     */
+    @Override
+    public void init() throws ServletException {
+        // 调用DAO的createTable方法，创建表
+        dao.createTable();
+    }
+    
+    // ========== 处理GET请求 ==========
+    
+    /**
+     * doGet 处理GET请求
+     * GET请求：从服务器获取数据（查询）
+     * 就像去图书馆借书（只拿书，不还书）
+     * 
+     * 支持的action（操作）：
+     *   - point: 点名
+     *   - getStats: 获取统计信息
+     *   - getCount: 获取学生人数
+     * 
+     * @param req 请求对象（包含前端传来的参数）
+     * @param resp 响应对象（用来返回数据给前端）
+     */
+    @Override
+    protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        
+        // ===== 设置编码（支持中文） =====
+        req.setCharacterEncoding("UTF-8");  // 请求用UTF-8解码
+        resp.setCharacterEncoding("UTF-8"); // 响应用UTF-8编码
+        resp.setContentType("application/json;charset=UTF-8"); // 返回JSON格式
+        
+        // ===== 获取前端传过来的参数 =====
+        // 比如前端访问 PointServlet?action=point
+        // 这个action就是"point"
+        String action = req.getParameter("action");
+        
+        // ===== 判断用户想干什么 =====
+        // 根据不同的action执行不同的操作
+        
+        // ---------- 1. 点名 ----------
+        if ("point".equals(action)) {
+            
+            // 1.1 从数据库获取所有学生
+            List<Student> students = dao.getAllStudents();
+            
+            // 1.2 如果没有学生，返回错误
+            if (students.isEmpty()) {
+                resp.getWriter().write("{\"success\":false,\"msg\":\"没有学生\"}");
+                return;
+            }
+            
+            // 1.3 找出点名次数最少的（公平原则）
+            // 先找出最少的次数
+            int min = students.get(0).calledCount;  // 先假设第一个是最少的
+            for (Student s : students) {
+                if (s.calledCount < min) {
+                    min = s.calledCount;  // 找到更少的就更新
+                }
+            }
+            
+            // 1.4 找出所有点名次数等于min的学生（候选名单）
+            List<Student> candidates = new ArrayList<Student>();
+            for (Student s : students) {
+                if (s.calledCount == min) {
+                    candidates.add(s);
+                }
+            }
+            
+            // 1.5 从候选名单中随机选一个
+            // Random: 随机数生成器
+            // nextInt(候选人数)：生成0到(候选人数-1)的随机数
+            Random random = new Random();
+            Student selected = candidates.get(random.nextInt(candidates.size()));
+            
+            // 1.6 把选中的学生ID存到session（临时存储）
+            // 作用：等会儿回答问题时，知道是谁被点名了
+            req.getSession().setAttribute("currentId", selected.id);
+            
+            // 1.7 把选中的学生转成JSON格式，返回给前端
+            // JSON格式：{ "success": true, "student": { "id":1, "name":"张三" } }
+            resp.getWriter().write(
+                "{\"success\":true,\"student\":{" +
+                "\"id\":" + selected.id + "," +
+                "\"name\":\"" + selected.name + "\"," +
+                "\"studentId\":\"" + selected.studentId + "\"," +
+                "\"className\":\"" + selected.className + "\"," +
+                "\"calledCount\":" + selected.calledCount + "," +
+                "\"correctCount\":" + selected.correctCount + "}}"
+            );
+        }
+        
+        // ---------- 2. 获取统计信息 ----------
+        else if ("getStats".equals(action)) {
+            
+            // 2.1 从数据库获取所有学生
+            List<Student> list = dao.getAllStudents();
+            
+            // 2.2 构建JSON字符串
+            StringBuilder json = new StringBuilder();
+            json.append("{\"success\":true,\"students\":[");
+            
+            // 2.3 遍历每个学生
+            for (int i = 0; i < list.size(); i++) {
+                Student s = list.get(i);
+                
+                // 添加一个学生对象到JSON
+                json.append("{");
+                json.append("\"name\":\"").append(s.name).append("\",");
+                json.append("\"studentId\":\"").append(s.studentId).append("\",");
+                json.append("\"className\":\"").append(s.className).append("\",");
+                json.append("\"calledCount\":").append(s.calledCount).append(",");
+                json.append("\"correctCount\":").append(s.correctCount).append(",");
+                json.append("\"ratio\":").append(s.getRatio());  // 调用计算正确率的方法
+                json.append("}");
+                
+                // 如果不是最后一个，加逗号
+                if (i < list.size() - 1) {
+                    json.append(",");
+                }
+            }
+            json.append("]}");
+            
+            // 2.4 返回JSON给前端
+            resp.getWriter().write(json.toString());
+        }
+        
+        // ---------- 3. 获取学生人数 ----------
+        else if ("getCount".equals(action)) {
+            
+            // 3.1 调用DAO获取人数
+            int count = dao.getCount();
+            
+            // 3.2 返回JSON
+            resp.getWriter().write("{\"success\":true,\"count\":" + count + "}");
+        }
+    }
+    
+    // ========== 处理POST请求 ==========
+    
+    /**
+     * doPost 处理POST请求
+     * POST请求：向服务器提交数据（修改、添加）
+     * 就像去银行存钱（把钱给银行）
+     * 
+     * 支持的action：
+     *   - importExcel: 导入Excel
+     *   - updateStatus: 更新回答状态
+     *   - clearAll: 清空所有
+     * 
+     * @param req 请求对象
+     * @param resp 响应对象
+     */
+    @Override
+    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException, ServletException {
+        
+        // ===== 设置编码 =====
+        req.setCharacterEncoding("UTF-8");
+        resp.setCharacterEncoding("UTF-8");
+        resp.setContentType("application/json;charset=UTF-8");
+        
+        // ===== 获取操作类型 =====
+        String action = req.getParameter("action");
+        
+        // ---------- 1. 导入Excel ----------
+        if ("importExcel".equals(action)) {
+            
+            // 1.1 获取上传的文件
+            Part file = req.getPart("excelFile");
+            
+            // 1.2 如果没有文件，返回错误
+            if (file == null) {
+                resp.getWriter().write("{\"success\":false,\"msg\":\"请选择文件\"}");
+                return;
+            }
+            
+            // 1.3 读取Excel文件
+            // try-with-resources：自动关闭workbook
+            try (XSSFWorkbook workbook = new XSSFWorkbook(file.getInputStream())) {
+                
+                // 获取第一个sheet（工作表）
+                Sheet sheet = workbook.getSheetAt(0);
+                
+                // 创建列表，存放所有学生
+                List<Student> students = new ArrayList<Student>();
+                
+                // 1.4 遍历每一行（从第2行开始，第1行是表头）
+                for (int i = 1; i <= sheet.getLastRowNum(); i++) {
+                    
+                    // 获取当前行
+                    Row row = sheet.getRow(i);
+                    if (row == null) continue;  // 如果是空行就跳过
+                    
+                    // 获取每一列的数据
+                    // getCell(0) 第1列 = 姓名
+                    String name = row.getCell(0).getStringCellValue();
+                    
+                    // getCell(1) 第2列 = 学号（兼容数字和文本格式）
+                    String sid = "";
+                    if (row.getCell(1) != null) {
+                        // 判断单元格类型
+                        if (row.getCell(1).getCellType() == org.apache.poi.ss.usermodel.CellType.NUMERIC) {
+                            // 如果是数字，转成字符串（去掉小数）
+                            sid = String.valueOf((long) row.getCell(1).getNumericCellValue());
+                        } else {
+                            // 如果是文本，直接取
+                            sid = row.getCell(1).getStringCellValue();
+                        }
+                    }
+                    
+                    // getCell(2) 第3列 = 班级（兼容数字和文本格式）
+                    String cls = "";
+                    if (row.getCell(2) != null) {
+                        if (row.getCell(2).getCellType() == org.apache.poi.ss.usermodel.CellType.NUMERIC) {
+                            cls = String.valueOf((long) row.getCell(2).getNumericCellValue());
+                        } else {
+                            cls = row.getCell(2).getStringCellValue();
+                        }
+                    }
+                    
+                    // 如果有姓名，就创建学生对象
+                    if (name != null && !name.trim().isEmpty()) {
+                        Student s = new Student();
+                        s.name = name.trim();
+                        s.studentId = sid.trim();
+                        s.className = cls.trim();
+                        students.add(s);
+                    }
+                }
+                
+                // 1.5 清空旧数据，导入新数据
+                dao.clearAll();          // 先清空
+                dao.addStudents(students); // 再导入
+                
+                // 1.6 返回成功消息
+                resp.getWriter().write(
+                    "{\"success\":true,\"msg\":\"成功导入 " + students.size() + " 名学生\"}"
+                );
+                
+            } catch (Exception e) {
+                // 如果出错，返回错误
+                e.printStackTrace();
+                resp.getWriter().write("{\"success\":false,\"msg\":\"导入失败：" + e.getMessage() + "\"}");
+            }
+        }
+        
+        // ---------- 2. 更新回答状态 ----------
+        else if ("updateStatus".equals(action)) {
+            
+            // 2.1 获取参数：学生ID和回答结果
+            int id = Integer.parseInt(req.getParameter("id"));
+            boolean correct = "correct".equals(req.getParameter("status"));
+            
+            // 2.2 更新数据库
+            dao.updateStudent(id, correct);
+            
+            // 2.3 自动点名下一个学生
+            // 直接从数据库获取所有学生
+            List<Student> students = dao.getAllStudents();
+            
+            // 如果没有学生，返回错误
+            if (students.isEmpty()) {
+                resp.getWriter().write("{\"success\":false,\"msg\":\"没有学生\"}");
+                return;
+            }
+            
+            // 找点名次数最少的（公平原则）
+            int min = students.get(0).calledCount;
+            for (Student s : students) {
+                if (s.calledCount < min) {
+                    min = s.calledCount;
+                }
+            }
+            
+            // 找出候选名单
+            List<Student> candidates = new ArrayList<Student>();
+            for (Student s : students) {
+                if (s.calledCount == min) {
+                    candidates.add(s);
+                }
+            }
+            
+            // 随机选一个
+            Student selected = candidates.get(new Random().nextInt(candidates.size()));
+            req.getSession().setAttribute("currentId", selected.id);
+            
+            // 返回JSON给前端
+            resp.getWriter().write(
+                "{\"success\":true,\"student\":{" +
+                "\"id\":" + selected.id + "," +
+                "\"name\":\"" + selected.name + "\"," +
+                "\"studentId\":\"" + selected.studentId + "\"," +
+                "\"className\":\"" + selected.className + "\"," +
+                "\"calledCount\":" + selected.calledCount + "," +
+                "\"correctCount\":" + selected.correctCount + "}}"
+            );
+        }
+        
+        // ---------- 3. 清空所有 ----------
+        else if ("clearAll".equals(action)) {
+            
+            // 3.1 清空数据库
+            dao.clearAll();
+            
+            // 3.2 清除session中的当前学生ID
+            req.getSession().removeAttribute("currentId");
+            
+            // 3.3 返回成功消息
+            resp.getWriter().write("{\"success\":true,\"msg\":\"已清空所有数据\"}");
+        }
+    }
+}
+
+
+================================================================================
+四、index.jsp - 主页面
+================================================================================
+
+<%@ page contentType="text/html;charset=UTF-8" language="java" pageEncoding="UTF-8" %>
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>课堂点名系统</title>
+    <style>
+        /* 所有样式，让页面变好看 */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: "Microsoft YaHei"; background: #f0f2f5; padding: 15px; }
+        .box { max-width: 800px; margin: 0 auto; background: white; border-radius: 10px; padding: 20px; }
+        h1 { text-align: center; border-bottom: 2px solid #4CAF50; padding-bottom: 10px; font-size: 24px; }
+        .section { background: #f9f9f9; border-radius: 8px; padding: 15px; margin-bottom: 15px; }
+        .section h3 { margin-bottom: 10px; font-size: 16px; color: #555; }
+        button { padding: 6px 18px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; margin: 3px; }
+        .g { background: #4CAF50; color: white; }
+        .g:hover { background: #45a049; }
+        .r { background: #f44336; color: white; }
+        .r:hover { background: #da190b; }
+        .b { background: #2196F3; color: white; }
+        .b:hover { background: #0b7dda; }
+        .o { background: #ff9800; color: white; }
+        .o:hover { background: #e68900; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        input { padding: 5px 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+        .flex { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .display { text-align: center; padding: 25px; background: white; border: 2px dashed #ddd; min-height: 140px; }
+        .name { font-size: 40px; font-weight: bold; color: #333; }
+        .info { font-size: 16px; color: #666; margin-top: 5px; }
+        .stats { font-size: 14px; color: #999; margin-top: 8px; }
+        .btns { text-align: center; margin-top: 15px; }
+        .btns button { padding: 10px 30px; font-size: 16px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+        th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
+        th { background: #4CAF50; color: white; }
+        .msg { padding: 8px; margin: 10px 0; border-radius: 4px; display: none; }
+        .msg.ok { background: #d4edda; color: #155724; display: block; }
+        .msg.err { background: #f8d7da; color: #721c24; display: block; }
+        .hidden { display: none; }
+        .tip { font-size: 12px; color: #999; margin-top: 5px; }
+        .right { float: right; }
+    </style>
+</head>
+<body>
+
+<div class="box">
+    <h1>📚 课堂点名系统</h1>
+    
+    <!-- 消息提示区域 -->
+    <div id="msg" class="msg"></div>
+    
+    <!-- ============================================================ -->
+    <!-- 第1部分：导入学生 -->
+    <!-- ============================================================ -->
+    <div class="section">
+        <h3>📥 导入学生</h3>
+        <div class="flex">
+            <!-- 文件选择框 -->
+            <input type="file" id="fileInput" accept=".xlsx,.xls">
+            <!-- 导入按钮 -->
+            <button class="g" onclick="importExcel()">导入</button>
+            <!-- 清空按钮 -->
+            <button class="r" onclick="clearAll()">清空</button>
+            <!-- 显示学生人数 -->
+            <span id="count" style="color:#888;font-size:14px;">共 0 人</span>
+        </div>
+        <div class="tip">Excel格式：姓名 | 学号 | 班级（表头自动跳过）</div>
+    </div>
+    
+    <!-- ============================================================ -->
+    <!-- 第2部分：点名 -->
+    <!-- ============================================================ -->
+    <div class="section">
+        <h3>🎯 点名</h3>
+        <!-- 点名显示区域 -->
+        <div class="display" id="display">
+            <div style="color:#aaa;font-size:18px;">点击"点名"开始</div>
+        </div>
+        <!-- 控制按钮 -->
+        <div class="btns">
+            <button class="b" onclick="startPoint()">🎲 点名</button>
+            <button class="g" onclick="answer('correct')" id="btnOk" disabled>✅ 正确</button>
+            <button class="r" onclick="answer('wrong')" id="btnNo" disabled>❌ 错误</button>
+        </div>
+    </div>
+    
+    <!-- ============================================================ -->
+    <!-- 第3部分：统计信息 -->
+    <!-- ============================================================ -->
+    <div class="section">
+        <h3>
+            📊 统计
+            <button class="o" onclick="showStats()" class="right">查看</button>
+        </h3>
+        <!-- 统计表格（默认隐藏） -->
+        <div id="statsDiv" class="hidden">
+            <div style="max-height:300px;overflow:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>姓名</th><th>学号</th><th>班级</th>
+                            <th>点名</th><th>答对</th><th>正确率</th>
+                        </tr>
+                    </thead>
+                    <tbody id="statsBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+/**
+ * ============================================================
+ * JavaScript 代码
+ * 作用：和服务器通信，更新页面显示
+ * ============================================================
+ */
+
+/**
+ * showMsg 显示提示消息
+ * @param text 要显示的文字
+ * @param type 类型：'ok' 成功，'err' 错误
+ */
+function showMsg(text, type) {
+    var m = document.getElementById('msg');
+    m.textContent = text;
+    m.className = 'msg ' + type;
+    // 3秒后自动隐藏
+    setTimeout(function() {
+        m.className = 'msg';
+    }, 2500);
+}
+
+/**
+ * getCount 获取学生人数
+ * 向服务器请求人数，更新页面显示
+ */
+function getCount() {
+    // 发送GET请求到服务器
+    fetch('PointServlet?action=getCount')
+        .then(function(r) {
+            return r.json();  // 把返回的数据转成JSON
+        })
+        .then(function(d) {
+            if (d.success) {
+                // 更新页面显示
+                document.getElementById('count').textContent = '共 ' + d.count + ' 人';
+            }
+        });
+}
+
+/**
+ * importExcel 导入Excel文件
+ * 流程：选择文件 → 发送到服务器 → 服务器解析 → 存到数据库
+ */
+function importExcel() {
+    // 获取用户选择的文件
+    var f = document.getElementById('fileInput').files[0];
+    if (!f) {
+        showMsg('请选择Excel文件', 'err');
+        return;
+    }
+    
+    // 创建FormData，用来上传文件
+    var fd = new FormData();
+    fd.append('excelFile', f);
+    fd.append('action', 'importExcel');
+    
+    // 发送POST请求到服务器
+    fetch('PointServlet', { method: 'POST', body: fd })
+        .then(function(r) {
+            return r.json();
+        })
+        .then(function(d) {
+            showMsg(d.msg, d.success ? 'ok' : 'err');
+            if (d.success) {
+                getCount();  // 更新人数
+                document.getElementById('fileInput').value = '';  // 清空文件选择
+            }
+        });
+}
+
+/**
+ * clearAll 清空所有学生数据
+ */
+function clearAll() {
+    if (!confirm('确定清空所有数据？')) return;
+    
+    var fd = new FormData();
+    fd.append('action', 'clearAll');
+    
+    fetch('PointServlet', { method: 'POST', body: fd })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            showMsg(d.msg, 'ok');
+            getCount();
+            // 清空显示区域
+            document.getElementById('display').innerHTML = '<div style="color:#aaa;font-size:18px;">已清空</div>';
+            document.getElementById('btnOk').disabled = true;
+            document.getElementById('btnNo').disabled = true;
+            document.getElementById('statsDiv').className = 'hidden';
+        });
+}
+
+/**
+ * startPoint 开始点名
+ * 向服务器请求点名，服务器返回一个学生
+ */
+function startPoint() {
+    fetch('PointServlet?action=point')
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (d.success) {
+                var s = d.student;
+                // 显示学生信息
+                document.getElementById('display').innerHTML = 
+                    '<div class="name">' + s.name + '</div>' +
+                    '<div class="info">学号：' + s.studentId + '　班级：' + s.className + '</div>' +
+                    '<div class="stats">已点 ' + s.calledCount + ' 次　答对 ' + s.correctCount + ' 次</div>';
+                // 保存学生ID
+                document.getElementById('display').dataset.id = s.id;
+                // 启用正确/错误按钮
+                document.getElementById('btnOk').disabled = false;
+                document.getElementById('btnNo').disabled = false;
+            } else {
+                showMsg(d.msg, 'err');
+            }
+        });
+}
+
+/**
+ * answer 记录回答结果
+ * @param status 'correct' 正确 或 'wrong' 错误
+ */
+function answer(status) {
+    // 获取当前学生ID
+    var id = document.getElementById('display').dataset.id;
+    if (!id) {
+        showMsg('请先点名', 'err');
+        return;
+    }
+    
+    var fd = new FormData();
+    fd.append('action', 'updateStatus');
+    fd.append('id', id);
+    fd.append('status', status);
+    
+    // 发送POST请求
+    fetch('PointServlet', { method: 'POST', body: fd })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (d.success) {
+                // 显示下一位学生（服务器返回的）
+                var s = d.student;
+                document.getElementById('display').innerHTML = 
+                    '<div class="name">' + s.name + '</div>' +
+                    '<div class="info">学号：' + s.studentId + '　班级：' + s.className + '</div>' +
+                    '<div class="stats">已点 ' + s.calledCount + ' 次　答对 ' + s.correctCount + ' 次</div>';
+                document.getElementById('display').dataset.id = s.id;
+            }
+        });
+}
+
+/**
+ * showStats 显示/隐藏统计信息
+ * 第一次点击：从服务器获取数据，显示表格
+ * 第二次点击：隐藏表格
+ */
+function showStats() {
+    var div = document.getElementById('statsDiv');
+    if (div.className === 'hidden') {
+        // 显示统计
+        fetch('PointServlet?action=getStats')
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                if (d.success) {
+                    var body = document.getElementById('statsBody');
+                    body.innerHTML = '';
+                    // 遍历每个学生，生成表格行
+                    d.students.forEach(function(s) {
+                        body.innerHTML += '<tr><td>' + s.name + '</td><td>' + s.studentId + 
+                            '</td><td>' + s.className + '</td><td>' + s.calledCount + 
+                            '</td><td>' + s.correctCount + '</td><td>' + s.ratio.toFixed(1) + '%</td></tr>';
+                    });
+                    div.className = '';
+                }
+            });
+    } else {
+        // 隐藏统计
+        div.className = 'hidden';
+    }
+}
+
+// ===== 页面加载完成后自动执行 =====
+window.onload = getCount;
+</script>
+
+</body>
+</html>
+
+
+================================================================================
+五、web.xml - 部署描述文件
+================================================================================
+
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="http://xmlns.jcp.org/xml/ns/javaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://xmlns.jcp.org/xml/ns/javaee 
+         http://xmlns.jcp.org/xml/ns/javaee/web-app_3_1.xsd"
+         version="3.1">
+    
+    <!-- 项目显示名称 -->
+    <display-name>rocall2</display-name>
+    
+    <!-- 
+      配置默认首页
+      当访问 http://localhost:8080/rocall2/ 时
+      Tomcat会自动去找 index.jsp
+    -->
+    <welcome-file-list>
+        <welcome-file>index.jsp</welcome-file>
+    </welcome-file-list>
+    
+</web-app>
+
+
+================================================================================
+六、jar 包清单
+================================================================================
+
+所有 jar 包放在：src/main/webapp/WEB-INF/lib/
+
+序号  文件名                              版本        作用
+1     mysql-connector-java                8.0.28     MySQL驱动
+2     poi                                  5.2.3      Excel处理核心
+3     poi-ooxml                            5.2.3      Excel xlsx支持
+4     poi-ooxml-lite                       5.2.3      POI依赖
+5     commons-codec                        1.15       编码工具
+6     commons-io                           2.11.0     IO工具
+7     commons-collections4                 4.4        集合工具
+8     commons-compress                     1.21       压缩工具
+9     xmlbeans                             5.1.1      XML解析
+10    log4j-api                            2.17.1     日志API
+11    log4j-core                           2.17.1     日志实现
+
+下载地址：https://mvnrepository.com/
+
+
+================================================================================
+七、MySQL 建库脚本
+================================================================================
+
+-- 打开MySQL命令行，执行以下命令：
+
+-- 1. 创建数据库
+CREATE DATABASE pointdb DEFAULT CHARSET=utf8mb4;
+
+-- 2. 使用数据库
+USE pointdb;
+
+-- 3. 创建学生表
+CREATE TABLE students (
+    id INT PRIMARY KEY AUTO_INCREMENT COMMENT '学生ID',
+    name VARCHAR(50) NOT NULL COMMENT '姓名',
+    student_id VARCHAR(20) NOT NULL COMMENT '学号',
+    class_name VARCHAR(50) COMMENT '班级',
+    called_count INT DEFAULT 0 COMMENT '被点名次数',
+    correct_count INT DEFAULT 0 COMMENT '答对次数'
+);
+
+-- 4. 验证
+SHOW TABLES;
+DESC students;
+
+
+================================================================================
+八、部署步骤
+================================================================================
+
+1. 创建Dynamic Web Project，项目名：rocall2
+
+2. 在 src/main/java/ 下创建包 rocall2
+
+3. 把三个Java文件放到 rocall2 包里：
+   - Student.java
+   - StudentDAO.java
+   - PointServlet.java
+
+4. 把 index.jsp 放到 src/main/webapp/
+
+5. 把 web.xml 放到 src/main/webapp/WEB-INF/
+
+6. 把所有jar包放到 src/main/webapp/WEB-INF/lib/
+
+7. 右键项目 → Build Path → Configure Build Path → Libraries → Add JARs
+   → 选中 lib 下所有jar包 → Apply and Close
+
+8. 右键项目 → Clean Project → Build Project
+
+9. 在Servers视图，右键Tomcat → Add and Remove... → 添加 rocall2 → Finish
+
+10. 右键Tomcat → Clean → Start
+
+11. 浏览器访问：http://localhost:8080/rocall2/
+
+
+================================================================================
+九、使用说明
+================================================================================
+
+1. 导入学生：
+   - 准备Excel文件（姓名 | 学号 | 班级）
+   - 第一行是表头，自动跳过
+   - 点击"选择文件" → 选择Excel → 点击"导入"
+
+2. 点名：
+   - 点击"点名"按钮
+   - 系统显示被点到的学生
+   - 老师判断回答是否正确
+   - 点击"正确"或"错误"
+   - 系统自动显示下一位学生
+
+3. 查看统计：
+   - 点击"查看统计"按钮
+   - 显示所有学生的数据
+
+4. 清空数据：
+   - 点击"清空"按钮
+   - 确认后删除所有数据
+
+
+================================================================================
+十、常见问题
+================================================================================
+
+Q: 访问 http://localhost:8080/rocall2/ 显示404
+A: 检查项目是否部署到Tomcat，检查访问地址是否正确
+
+Q: 导入Excel报错 "Cannot get a STRING value from a NUMERIC cell"
+A: 把Excel里的学号列设置为"文本"格式
+
+Q: 数据库连接失败 "Unknown database 'pointdb'"
+A: 先在MySQL里创建 pointdb 数据库
+
+Q: 找不到MySQL驱动
+A: 确认 mysql-connector-java-8.0.28.jar 在 lib 文件夹并已添加到Build Path
+
+Q: 点击"正确/错误"后没有自动显示下一个
+A: 检查数据库是否有学生数据，确认已导入学生
+
+
+
+
+┌─────────────────────────────────────────────────────────────────────┐
+│  浏览器（前端）                                                     │
+│  ┌─────────────────────────────────────────────────────────────┐   │
+│  │  index.jsp                                                  │   │
+│  │                                                             │   │
+│  │  用户点击"点名"按钮                                         │   │
+│  │  ↓                                                         │   │
+│  │  fetch('PointServlet?action=point')                        │   │
+│  └─────────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────────┘
+                               │
+                               │ HTTP请求（GET / POST）
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  Tomcat 服务器                                                     │
+│  ┌─────────────────────────────────────────────────────────────┐   │
+│  │  PointServlet                                               │   │
+│  │                                                             │   │
+│  │  doGet() 或 doPost() 处理请求                               │   │
+│  │  ↓                                                         │   │
+│  │  判断 action 参数                                           │   │
+│  │  ↓                                                         │   │
+│  │  调用 StudentDAO 操作数据库                                 │   │
+│  │  ↓                                                         │   │
+│  │  返回 JSON 数据给前端                                       │   │
+│  └─────────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────────┘
+                               │
+                               │ JSON数据
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  浏览器（前端）                                                     │
+│  ┌─────────────────────────────────────────────────────────────┐   │
+│  │  JavaScript 接收 JSON 数据                                  │   │
+│  │  ↓                                                         │   │
+│  │  更新页面显示（显示学生姓名、统计表格等）                   │   │
+│  └─────────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────────┘
+
+
+
+
+🔑 关键知识点总结
+概念	大白话解释
+Servlet	运行在服务器上的Java程序，处理浏览器请求
+@WebServlet	告诉Tomcat，这个类处理哪个URL
+@MultipartConfig	告诉Tomcat，这个Servlet支持文件上传
+doGet()	处理GET请求（获取数据）
+doPost()	处理POST请求（提交数据）
+HttpServletRequest	请求对象，包含浏览器发来的数据
+HttpServletResponse	响应对象，用来返回数据给浏览器
+JSON	数据格式，JavaScript和Java都能识别
+Session	会话，同一个用户在多个请求之间共享数据
+
+
+
+
+================================================================================
+文档结束
+================================================================================
